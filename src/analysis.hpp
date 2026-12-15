@@ -42,6 +42,8 @@ struct ScopedIdentifier {
 /// finds the scoped identifier under a byte offset
 /// - components right of the cursor are dropped, so the cursor on `Bar` in `foo..Bar..baz` yields
 /// {foo, Bar}
+/// - a leading `..` (a path from the root scope) is kept as a ".." component, so `..foo..Bar`
+/// yields {.., foo, Bar}
 /// - member accesses (`x.field`) yield nullopt since resolving them needs type information
 [[nodiscard]] std::optional<ScopedIdentifier> scoped_identifier_at(std::string_view src,
                                                                    size_t offset);

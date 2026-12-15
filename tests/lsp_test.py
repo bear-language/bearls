@@ -266,6 +266,46 @@ def go_to_definition(server):
 
 
 @test
+def go_to_definition_of_rooted_path(server):
+    # a leading `..` looks up from the root scope, past anything shadowing it
+    c = Client(server, ["utf-8"])
+    text = (
+        "fn f() -> i32 {\n"
+        "    return 1;\n"
+        "}\n"
+        "mod m {\n"
+        "    fn f() -> i32 {\n"
+        "        return 2;\n"
+        "    }\n"
+        "    fn g() -> i32 {\n"
+        "        return ..f() + f() + ..m..f() + .. m .. f();\n"
+        "    }\n"
+        "}\n"
+    )
+    uri = open_doc(c, MAIN, text)
+    assert c.diagnostics_for(uri) == []
+
+    root_f = position_of(text, "f() -> i32", 0)
+    m_f = position_of(text, "f() -> i32", 1)
+    cases = [
+        # (needle, occurrence, offset into the needle, wanted target)
+        ("..f()", 0, 2, root_f),  # rooted, past m's f shadowing it
+        ("+ f()", 0, 2, m_f),  # unrooted, so the innermost f
+        ("..m..f", 0, 2, None),  # the module m, cursor on the qualifier
+        ("..m..f", 0, 5, m_f),  # rooted and scoped
+        (".. m .. f", 0, 8, m_f),  # tokens can be spaced out
+    ]
+    for needle, occ, offset, want in cases:
+        line, col = position_of(text, needle, occ)
+        loc = single_location(c.definition(uri, line, col + offset))
+        got = (loc["range"]["start"]["line"], loc["range"]["start"]["character"])
+        if want is None:
+            want = position_of(text, "m {", 0)
+        assert got == want, (needle, offset, got, want)
+    assert c.shutdown() == 0
+
+
+@test
 def hover_shows_preview_and_doc_comments(server):
     c = Client(server, ["utf-8"])
     text = MAIN.read_text()

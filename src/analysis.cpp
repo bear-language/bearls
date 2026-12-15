@@ -9,6 +9,8 @@
 #include "compiler/diagnostics/error_codes.h"
 #include "compiler/diagnostics/error_list.h"
 #include "compiler/hir/diagnostic.hpp"
+#include "compiler/parser/token_eaters.h"
+#include "compiler/token.h"
 #include "utils/vector.h"
 #include <algorithm>
 #include <cstdint>
@@ -27,6 +29,20 @@ constexpr bool is_digit(char c) noexcept { return c >= '0' && c <= '9'; }
 
 constexpr bool is_ident_char(char c) noexcept {
     return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || is_digit(c) || c == '_';
+}
+
+/// the token type bearc lexes `word` as (an identifier, keyword, builtin type, literal, ...)
+token_type_e token_type_of(std::string_view word) {
+    src_loc_t loc{};
+    return token_build(word.data(), word.size(), &loc).type;
+}
+
+/// where the whitespace that ends at `end` starts
+size_t skip_whitespace_left(std::string_view src, size_t end) {
+    while (end > 0 && is_whitespace(src[end - 1])) {
+        --end;
+    }
+    return end;
 }
 
 std::vector<const char*> argv_of(const std::vector<std::string>& args) {
@@ -206,28 +222,56 @@ std::optional<ScopedIdentifier> scoped_identifier_at(std::string_view src, size_
         .len = end - start,
     };
 
-    // walk left across `qualifier..` prefixes
+    // walk left across `qualifier..` prefixes, token by token like bearc's parse_id_token_slice
+    // (so whitespace between tokens doesn't matter)
     size_t leftmost = start;
-    while (leftmost >= 2 && src[leftmost - 1] == '.' && src[leftmost - 2] == '.') {
-        const size_t qual_end = leftmost - 2;
-        size_t qual_start = qual_end;
-        while (qual_start > 0 && is_ident_char(src[qual_start - 1])) {
-            --qual_start;
+    while (true) {
+        const size_t dots_end = skip_whitespace_left(src, leftmost);
+        size_t dots_start = dots_end;
+        while (dots_start > 0 && src[dots_start - 1] == '.') {
+            --dots_start;
         }
-        if (qual_start == qual_end || is_digit(src[qual_start])) {
-            // `..` without an identifier before it isn't scope resolution (e.g. a range `0..n`)
+        // bearc lexes a run of dots greedily into `...`s, so only what's left over can be a `.`
+        // or a `..`
+        switch ((dots_end - dots_start) % 3) {
+        case 0:
+            return ident; // no dots, or `...` (a range or pack expansion) before the identifier
+        case 1:
+            return std::nullopt; // member access, resolving it needs type information
+        default:
+            break; // `..`
+        }
+
+        const size_t prev_end = skip_whitespace_left(src, dots_start);
+        size_t prev_start = prev_end;
+        while (prev_start > 0 && is_ident_char(src[prev_start - 1])) {
+            --prev_start;
+        }
+        if (prev_start > 0 && src[prev_start - 1] == '@') {
+            --prev_start; // `@` keywords, e.g. `@sizeof`
+        }
+        const std::string_view prev = src.substr(prev_start, prev_end - prev_start);
+        const token_type_e prev_type = prev.empty() ? TOK_INDETERMINATE : token_type_of(prev);
+
+        if (token_is_builtin_type_or_id(prev_type)) {
+            ident.components.emplace(ident.components.begin(), prev);
+            leftmost = prev_start;
+            continue;
+        }
+        // after any other expression bearc parses `..` as a mistyped range, so the identifier
+        // starts its own path
+        const char prev_char = prev_end == 0 ? '\0' : src[prev_end - 1];
+        if (token_is_literal(prev_type) || prev_char == ')' || prev_char == ']' || prev_char == '"'
+            || prev_char == '\'') {
             return ident;
         }
-        ident.components.emplace(ident.components.begin(),
-                                 src.substr(qual_start, qual_end - qual_start));
-        leftmost = qual_start;
+        // otherwise it's a leading `..`, which only starts a path before an identifier (see
+        // parser_peek_starts_id_slice), and roots it at the root scope (see scoped_look_up_start)
+        if (token_type_of(ident.components.front()) == TOK_IDENTIFIER) {
+            ident.components.emplace(ident.components.begin(), "..");
+        }
+        return ident;
     }
-
-    // a lone '.' before the identifier means it's a member access
-    if (leftmost >= 1 && src[leftmost - 1] == '.') {
-        return std::nullopt;
-    }
-    return ident;
 }
 
 Analysis::Analysis(std::vector<std::string> args, std::span<const hir::SourceOverlay> overlays)
