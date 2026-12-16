@@ -63,7 +63,6 @@ std::optional<std::string> invalid_args_reason(const std::vector<std::string>& a
         return "input file name is too long";
     }
     if (parsed.flags[CLI_FLAG_ERR_NO_ARGUMENT_PROVIDED_TO_IMPORT_PATH]
-        || parsed.flags[CLI_FLAG_ERR_NO_ARGUMENT_PROVIDED_TO_IMPORT_FILE]
         || parsed.flags[CLI_FLAG_ERR_NO_ARGUMENT_PROVIDED_TO_OUTPUT]) {
         return "a flag is missing its argument";
     }
