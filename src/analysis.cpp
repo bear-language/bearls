@@ -884,9 +884,24 @@ std::vector<CompletionItem> Analysis::completion(std::string_view path, Position
     }
     const hir::FileId fid = maybe_fid.as_id();
     const std::string_view src = db.file_source(fid);
-    size_t start = std::min(static_cast<size_t>(line_index(fid).offset_of(pos, enc)), src.size());
+    const size_t cursor
+        = std::min(static_cast<size_t>(line_index(fid).offset_of(pos, enc)), src.size());
+    size_t start = cursor;
     while (start > 0 && is_ident_char(src[start - 1])) {
         --start;
+    }
+    if (start > 0 && src[start - 1] == '@') {
+        // editors differ on whether the `@` is part of the word, so replace it explicitly
+        const Range typed = line_index(fid).range_of(start - 1, cursor - start + 1, enc);
+        std::vector<CompletionItem> builtins;
+        for (const std::string_view name : ContextDatabase::builtin_names()) {
+            builtins.push_back(
+                CompletionItem{.label = std::string{name},
+                               .kind = CompletionItemKind::keyword,
+                               .documentation = ContextDatabase::builtin_doc(name).value_or(""),
+                               .replaces = typed});
+        }
+        return builtins;
     }
     const hir::Span at = span_at(fid, start, 0);
     const bool member = start > 0 && src[start - 1] == '.' && (start == 1 || src[start - 2] != '.');

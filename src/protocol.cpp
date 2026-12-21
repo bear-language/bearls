@@ -93,6 +93,12 @@ void to_json(json::Value& j, const CompletionItem& item) {
     if (!item.detail.empty()) {
         j["detail"] = item.detail;
     }
+    if (!item.documentation.empty()) {
+        j["documentation"] = {{"kind", "markdown"}, {"value", item.documentation}};
+    }
+    if (item.replaces) {
+        j["textEdit"] = {{"range", *item.replaces}, {"newText", item.label}};
+    }
 }
 
 void to_json(json::Value& j, const InlayHint& hint) {

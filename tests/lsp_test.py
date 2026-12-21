@@ -804,6 +804,28 @@ def hover_on_builtins(server):
         }, hover
     assert c.shutdown() == 0
 
+
+@test
+def completion_of_builtins(server):
+    c = Client(server, ["utf-8"])
+    text = MAIN.read_text() + "\nfn typing() {\n    var a = @;\n    var b = @siz\n}\n"
+    uri = open_doc(c, MAIN, text)
+    c.diagnostics_for(uri)
+    for typed in ("@;", "@siz"):
+        line, col = position_of(text, typed)
+        end = col + len(typed.rstrip(";"))
+        params = {"textDocument": {"uri": uri}, "position": {"line": line, "character": end}}
+        items = {item["label"]: item for item in c.request("textDocument/completion", params)}
+        assert {"@sizeof", "@forward", "@err"} <= items.keys() and "typing" not in items, items.keys()
+        # replaces the `@` too, so it's never doubled
+        assert items["@sizeof"]["textEdit"] == {
+            "range": {"start": {"line": line, "character": col}, "end": {"line": line, "character": end}},
+            "newText": "@sizeof",
+        }, items["@sizeof"]
+        assert "@sizeof(Type)" in items["@sizeof"]["documentation"]["value"]
+    assert c.shutdown() == 0
+
+
 def start_of(diag: dict) -> tuple[int, int]:
     start = diag["range"]["start"]
     return start["line"], start["character"]

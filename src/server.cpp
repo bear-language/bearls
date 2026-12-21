@@ -230,7 +230,7 @@ void Server::on_initialize(const json::Value& id, const json::Value& params) {
                               }},
                              {"definitionProvider", true},
                              {"hoverProvider", true},
-                             {"completionProvider", {{"triggerCharacters", {"."}}}},
+                             {"completionProvider", {{"triggerCharacters", {".", "@"}}}},
                              {"inlayHintProvider", true},
                              {"signatureHelpProvider", {{"triggerCharacters", {"(", ","}}}},
                              {"codeActionProvider", true},

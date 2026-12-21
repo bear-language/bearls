@@ -95,6 +95,7 @@ enum class CompletionItemKind : uint8_t {
     interface = 8,
     module = 9,
     enum_ = 13,
+    keyword = 14,
     enum_member = 20,
     struct_ = 22,
     type_parameter = 25,
@@ -104,7 +105,11 @@ struct CompletionItem {
     std::string label;
     std::optional<CompletionItemKind> kind;
     /// e.g. a variable's type, empty for none
-    std::string detail;
+    std::string detail{};
+    /// markdown, empty for none
+    std::string documentation{};
+    /// what label replaces, or the word being typed (as the editor sees it) if none
+    std::optional<Range> replaces{};
 };
 
 /// a type shown after a name declared without one
