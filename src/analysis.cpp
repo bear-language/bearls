@@ -236,8 +236,12 @@ std::optional<ScopedIdentifier> scoped_identifier_at(std::string_view src, size_
         switch ((dots_end - dots_start) % 3) {
         case 0:
             return ident; // no dots, or `...` (a range or pack expansion) before the identifier
-        case 1:
-            return std::nullopt; // member access, resolving it needs type information
+        case 1:           // member access, which sema resolves
+            if (ident.components.size() != 1) {
+                return std::nullopt;
+            }
+            ident.member = true;
+            return ident;
         default:
             break; // `..`
         }
@@ -548,16 +552,14 @@ void Analysis::add_fixes(hir::DiagnosticId did, const Location& loc, const std::
     }
 }
 
-std::optional<Analysis::Resolved> Analysis::resolve(hir::FileId fid, Position pos,
-                                                    PositionEncoding enc) {
+std::optional<std::pair<ScopedIdentifier, hir::Span>>
+Analysis::identifier_at(hir::FileId fid, Position pos, PositionEncoding enc) {
     const LineIndex& lines = line_index(fid);
     std::optional<ScopedIdentifier> ident
         = scoped_identifier_at(db.file_source(fid), lines.offset_of(pos, enc));
     if (!ident) {
         return std::nullopt;
     }
-
-    // the span only serves to find the innermost scope enclosing the identifier
     hir::Span span = hir::Span::generated();
     span.file_id = fid;
     span.start = static_cast<hir::HirSize>(ident->start);
@@ -565,10 +567,81 @@ std::optional<Analysis::Resolved> Analysis::resolve(hir::FileId fid, Position po
     const Position byte_pos = lines.position_of(ident->start, PositionEncoding::utf8);
     span.line = byte_pos.line;
     span.col = byte_pos.character;
+    return std::pair{*std::move(ident), span};
+}
 
-    ContextDatabase::DefQueryResult defs = db.query_def(span, ident->components);
-    const ContextDatabase::DefIdQueryResult ids = db.query_def_id(span, ident->components);
-    return Resolved{.ident = *std::move(ident), .defs = std::move(defs), .ids = ids};
+std::optional<Analysis::Resolved> Analysis::resolve(hir::FileId fid, Position pos,
+                                                    PositionEncoding enc) {
+    std::optional<std::pair<ScopedIdentifier, hir::Span>> found = identifier_at(fid, pos, enc);
+    if (!found) {
+        return std::nullopt;
+    }
+    auto& [ident, span] = *found;
+    if (ident.member) {
+        const hir::OptId<hir::DefId> maybe_did = member_def_at(span);
+        return Resolved{
+            .ident = std::move(ident),
+            .span = span,
+            .defs = {.variable = maybe_did.has_value() ? std::optional{db.def(maybe_did.as_id())}
+                                                       : std::nullopt},
+            .ids = {.variable_id = maybe_did},
+        };
+    }
+    // the span serves to find the innermost scope enclosing the identifier
+    ContextDatabase::DefQueryResult defs = db.query_def(span, ident.components);
+    const ContextDatabase::DefIdQueryResult ids = db.query_def_id(span, ident.components);
+    return Resolved{.ident = std::move(ident), .span = span, .defs = std::move(defs), .ids = ids};
+}
+
+hir::OptId<hir::DefId> Analysis::member_def_at(hir::Span span) {
+    const hir::SpanIndexEntry<hir::ExecId>* entry = db.exec_for_span(span);
+    if (!entry) {
+        return {};
+    }
+    const hir::Exec& exec = db.exec(entry->id);
+    hir::OptId<hir::DefId> maybe_did{};
+    if (exec.holds<hir::ExecMemberAccess>()) {
+        maybe_did = exec.as<hir::ExecMemberAccess>().member;
+    } else if (exec.holds<hir::ExecFnPtr>()) {
+        maybe_did = exec.as<hir::ExecFnPtr>().func_def_id;
+    }
+    // the innermost exec can be one the member is only part of (e.g. an expression it's in)
+    const std::string_view name = db.file_source(span.file_id).substr(span.start, span.len);
+    if (maybe_did.empty() || db.symbol(db.def(maybe_did.as_id()).name) != name) {
+        return {};
+    }
+    return maybe_did;
+}
+
+const hir::SpanIndexEntry<hir::DefId>* Analysis::var_decl_at(hir::Span span) {
+    if (db.file_source(span.file_id).substr(span.start, span.len) != "var") {
+        return nullptr;
+    }
+    // a `var` is only ever in a declaration, which is the innermost def around it
+    const hir::SpanIndexEntry<hir::DefId>* entry = db.def_for_span(span);
+    return entry && db.def(entry->id).holds<hir::DefVariable>() ? entry : nullptr;
+}
+
+std::optional<DiagnosticFix> Analysis::explicit_type_fix(std::string_view path, Position pos,
+                                                         PositionEncoding enc) {
+    const hir::OptId<hir::FileId> maybe_fid = db.file_id_for_path(path);
+    if (maybe_fid.empty()) {
+        return std::nullopt;
+    }
+    const auto found = identifier_at(maybe_fid.as_id(), pos, enc);
+    const hir::SpanIndexEntry<hir::DefId>* decl = found ? var_decl_at(found->second) : nullptr;
+    if (!decl || decl->dirty()) {
+        return std::nullopt;
+    }
+    // a `mut` is written after the `var`, so it isn't part of what replaces it
+    const std::optional<std::string> type = db.type_to_string_at(
+        db.with_mut(db.def(decl->id).as<hir::DefVariable>().type_id, false), found->second);
+    const std::optional<Location> loc = location_of(found->second, enc);
+    if (!type || !loc) {
+        return std::nullopt;
+    }
+    return DiagnosticFix{
+        .title = "replace `var` with `" + *type + "`", .location = *loc, .new_text = *type};
 }
 
 std::vector<Location> Analysis::definition(std::string_view path, Position pos,
@@ -631,6 +704,21 @@ std::optional<Hover> Analysis::hover(std::string_view path, Position pos, Positi
         if (const std::string* doc = doc_comment_of(**def)) {
             contents += "\n\n";
             contents += *doc;
+        }
+    }
+    // otherwise, the type there (if any) as sema solved it
+    static constexpr std::string_view DEPENDS = "depends on compt/generic parameters";
+    if (contents.empty()) {
+        if (const hir::SpanIndexEntry<hir::DefId>* decl = var_decl_at(resolved->span)) {
+            contents = decl->dirty() ? std::string{DEPENDS}
+                                     : "`"
+                                           + db.type_to_string_as_mentioned(
+                                               db.def(decl->id).as<hir::DefVariable>().type_id)
+                                           + "`";
+        } else if (const hir::SpanIndexEntry<hir::TypeId>* entry = db.type_for_span(resolved->span);
+                   entry && resolved->ident.components.front() != "var") {
+            contents = entry->dirty() ? std::string{DEPENDS}
+                                      : "`" + db.type_to_string_canonical(entry->id) + "`";
         }
     }
     if (contents.empty()) {

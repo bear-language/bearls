@@ -37,6 +37,8 @@ struct ScopedIdentifier {
     /// byte range of the component the cursor is on
     size_t start;
     size_t len;
+    /// a member access (`x.field`), whose only component is the member's name
+    bool member{false};
 };
 
 /// finds the scoped identifier under a byte offset
@@ -44,7 +46,7 @@ struct ScopedIdentifier {
 /// {foo, Bar}
 /// - a leading `..` (a path from the root scope) is kept as a ".." component, so `..foo..Bar`
 /// yields {.., foo, Bar}
-/// - member accesses (`x.field`) yield nullopt since resolving them needs type information
+/// - member accesses (`x.field`) yield just the member, marked as such
 [[nodiscard]] std::optional<ScopedIdentifier> scoped_identifier_at(std::string_view src,
                                                                    size_t offset);
 
@@ -87,16 +89,31 @@ class Analysis {
     [[nodiscard]] std::optional<Hover> hover(std::string_view path, Position pos,
                                              PositionEncoding enc);
 
+    /// replaces a `var` at a position with the one type it infers
+    [[nodiscard]] std::optional<DiagnosticFix>
+    explicit_type_fix(std::string_view path, Position pos, PositionEncoding enc);
+
   private:
     /// the identifier at a position and what it resolves to
     struct Resolved {
         ScopedIdentifier ident;
+        hir::Span span;
         ContextDatabase::DefQueryResult defs;
         ContextDatabase::DefIdQueryResult ids;
     };
 
     [[nodiscard]] std::optional<Resolved> resolve(hir::FileId fid, Position pos,
                                                   PositionEncoding enc);
+
+    /// the member a member access or method call names at span, as sema solved it
+    [[nodiscard]] hir::OptId<hir::DefId> member_def_at(hir::Span span);
+
+    /// the declaration of the `var` keyword at span, nullptr if span isn't one
+    [[nodiscard]] const hir::SpanIndexEntry<hir::DefId>* var_decl_at(hir::Span span);
+
+    /// the span of the identifier at a position, nullopt if there's none
+    [[nodiscard]] std::optional<std::pair<ScopedIdentifier, hir::Span>>
+    identifier_at(hir::FileId fid, Position pos, PositionEncoding enc);
 
     /// where a definition's name is, nullopt if it has no real source location
     [[nodiscard]] std::optional<Location> location_of(const hir::Def& def, PositionEncoding enc);

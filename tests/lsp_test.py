@@ -247,6 +247,7 @@ def go_to_definition(server):
         ("local + p.x", 0, MAIN, "local = add", 0),  # local variable
         ("a + b", 0, MAIN, "a, i32 b", 0),  # parameter
         ("b;", 0, MAIN, "b) -> i32", 0),  # parameter
+        ("x;", 0, UTIL, "x;", 0),  # member access
     ]
     for needle, occ, target, target_needle, target_occ in cases:
         line, col = position_of(text, needle, occ)
@@ -257,9 +258,7 @@ def go_to_definition(server):
         assert loc["uri"] == target.as_uri(), (needle, loc)
         assert got == want, (needle, got, want)
 
-    # member access and keywords resolve to nothing rather than to something wrong
-    line, col = position_of(text, "x;", 0)
-    assert c.definition(uri, line, col) is None
+    # keywords resolve to nothing rather than to something wrong
     line, col = position_of(text, "return a", 0)
     assert c.definition(uri, line, col) is None
     assert c.shutdown() == 0
@@ -346,10 +345,9 @@ def hover_shows_preview_and_doc_comments(server):
             "end": {"line": line, "character": col + name_len},
         }, (needle, hover)
 
-    # member accesses and keywords resolve to nothing
-    for needle in ("x;", "return a"):
-        line, col = position_of(text, needle)
-        assert c.hover(uri, line, col) is None, needle
+    # keywords resolve to nothing
+    line, col = position_of(text, "return a")
+    assert c.hover(uri, line, col) is None
 
     # a doc comment only documents the line right after it, and //// isn't one
     edited = text.replace("i32 GLOBAL", "/// separated\n\ni32 GLOBAL").replace(
@@ -577,6 +575,58 @@ def code_action_for_type_replacement(server):
     assert fix["title"] == "replace with `i32`", fix
     fixed = apply_edit(text, uri, fix["edit"])
     assert fixed.endswith("struct S {\n    i32 x = 1;\n}\n"), fixed
+    assert c.shutdown() == 0
+
+
+MEMBERS_AND_VARS = """
+mod geo {
+    struct Vec {
+        i32 x;
+        mt len() -> i32 => self.x
+    }
+    fn origin() -> Vec => Vec{.x = 0}
+}
+
+fn id<T>(T t) -> T {
+    var u = t;
+    return u;
+}
+
+fn members() -> i32 {
+    var v = geo..origin();
+    var f = |i32 x| => x;
+    compt var k = 2;
+    return v.len() + f(v.x) + id(k);
+}
+"""
+
+
+@test
+def member_access_and_var_types(server):
+    c = Client(server, ["utf-8"])
+    text = MAIN.read_text() + MEMBERS_AND_VARS
+    uri = open_doc(c, MAIN, text)
+    c.diagnostics_for(uri)
+    # fields and methods go to their declarations
+    for needle, target in (("len() +", "len() ->"), ("x) +", "x;\n        mt")):
+        line, col = position_of(text, needle)
+        loc = single_location(c.definition(uri, line, col))
+        assert (loc["range"]["start"]["line"], loc["range"]["start"]["character"]) == position_of(text, target), needle
+
+    def var_hover_and_rewrites(needle):
+        line, col = position_of(text, needle)
+        actions = [a for a in c.code_actions(uri, line, col) if a["kind"] == "refactor.rewrite"]
+        return c.hover(uri, line, col)["contents"]["value"], actions
+
+    # a `var` is replaced with what it infers, written so it resolves where the `var` is
+    hover, [action] = var_hover_and_rewrites("var v")
+    assert hover == "`Vec`", hover
+    assert "geo..Vec v = geo..origin();" in apply_edit(text, uri, action["edit"]), action
+    hover, [action] = var_hover_and_rewrites("var k")
+    assert hover == "`i32`" and action["title"] == "replace `var` with `i32`", (hover, action)
+    # but not with what can't be written, or what depends on generic args (even if only one)
+    assert var_hover_and_rewrites("var f")[1] == []
+    assert var_hover_and_rewrites("var u") == ("depends on compt/generic parameters", [])
     assert c.shutdown() == 0
 
 

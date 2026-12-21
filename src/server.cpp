@@ -313,6 +313,19 @@ void Server::on_code_action(const json::Value& id, const json::Value& params) {
         }
     }
 
+    if (Analysis* analysis = analysis_of(*doc)) {
+        if (const std::optional<DiagnosticFix> fix
+            = analysis->explicit_type_fix(doc->path, range->start, encoding)) {
+            json::Value edit = {{"range", fix->location.range}, {"newText", fix->new_text}};
+            result.push_back({
+                {"title", fix->title},
+                {"kind", "refactor.rewrite"},
+                {"edit",
+                 {{"changes", {{fix->location.uri, json::Value::array({std::move(edit)})}}}}},
+            });
+        }
+    }
+
     // jumping to related information needs the client to show documents
     if (!client_shows_documents) {
         send_result(id, std::move(result));
@@ -490,12 +503,11 @@ void Server::attach_project(Document& doc) {
         = doc.path.empty() ? std::nullopt : find_project_file(parent_directory(doc.path));
     doc.project_file = file.value_or("");
     if (file && !projects.contains(*file)) {
-        projects.emplace(*file,
-                         Project{.file = *file,
-                                 .stale = true,
-                                 .analysis = nullptr,
-                                 .import_paths = {},
-                                 .error = {}});
+        projects.emplace(*file, Project{.file = *file,
+                                        .stale = true,
+                                        .analysis = nullptr,
+                                        .import_paths = {},
+                                        .error = {}});
     }
 }
 
@@ -649,8 +661,7 @@ AnalysisOptions Server::analysis_options_for(const Document& doc) const {
     // usual `bearc main.br -I <its dir>` invocation by searching the root's own directory first
     const auto project = projects.find(doc.project_file);
     const std::span<const std::string> project_import_paths
-        = project == projects.end() ? std::span<const std::string>{}
-                                    : project->second.import_paths;
+        = project == projects.end() ? std::span<const std::string>{} : project->second.import_paths;
     options.import_paths.reserve(1 + settings.import_paths.size() + project_import_paths.size()
                                  + workspace_folders.size());
     options.import_paths.push_back(parent_directory(doc.path));
