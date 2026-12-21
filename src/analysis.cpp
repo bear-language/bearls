@@ -128,13 +128,119 @@ constexpr bool same_span(hir::Span a, hir::Span b) noexcept {
 /// notes bearc appends to a chain to point at the code that asked for the code containing an error
 /// - not in_generic_instantiation_of_type, whose span is the generic's declaration
 constexpr bool is_instantiation_note(hir::diag_code code) noexcept {
-    return code == hir::diag_code::in_generic_instantiated_here
+    return code == hir::diag_code::in_generic_instantiation_requested_here
+           || code == hir::diag_code::in_generic_instantiated_here
            || code == hir::diag_code::called_here;
 }
 
 bool same_start(const Location& a, const Location& b) noexcept {
     return a.uri == b.uri && a.range.start.line == b.range.start.line
            && a.range.start.character == b.range.start.character;
+}
+
+/// the source text from first through last
+std::string_view text_of(const token_t* first, const token_t* last) noexcept {
+    return {first->start, static_cast<size_t>(last->start + last->len - first->start)};
+}
+
+/// a `(` group: where it opens and closes, and the commas directly in it
+struct Parens {
+    size_t open;
+    size_t close{std::string_view::npos};
+    std::vector<size_t> commas;
+};
+
+/// the `(` groups in src[0, until), skipping strings, chars, and comments
+/// - closed gets the ones that close, in the order they close, and open the ones still open at
+/// until, innermost last
+void scan_parens(std::string_view src, size_t until, std::vector<Parens>& closed,
+                 std::vector<Parens>& open) {
+    // the brackets around the current position, each `(` having its group in open
+    std::vector<char> brackets;
+    until = std::min(until, src.size());
+    for (size_t i = 0; i < until; ++i) {
+        const char c = src[i];
+        if (c == '/' && i + 1 < until && src[i + 1] == '/') {
+            i = std::min(src.find('\n', i), until);
+        } else if (c == '"' || c == '\'') {
+            for (++i; i < until && src[i] != c && src[i] != '\n'; ++i) {
+                i += static_cast<size_t>(src[i] == '\\');
+            }
+        } else if (c == '(' || c == '[' || c == '{') {
+            brackets.push_back(c);
+            if (c == '(') {
+                open.push_back(Parens{.open = i});
+            }
+        } else if (c == ')' || c == ']' || c == '}') {
+            const char opener = c == ')' ? '(' : (c == ']' ? '[' : '{');
+            // while typing, brackets can be unbalanced, so close back to the nearest match
+            if (!std::ranges::contains(brackets, opener)) {
+                continue;
+            }
+            for (; brackets.back() != opener; brackets.pop_back()) {
+                if (brackets.back() == '(') {
+                    open.pop_back();
+                }
+            }
+            brackets.pop_back();
+            if (c == ')') {
+                open.back().close = i;
+                closed.push_back(std::move(open.back()));
+                open.pop_back();
+            }
+        } else if (c == ',' && !brackets.empty() && brackets.back() == '(') {
+            open.back().commas.push_back(i);
+        }
+    }
+}
+
+/// a function's declaration, as it's called
+struct Signature {
+    std::string label;
+    /// each parameter as written
+    std::vector<std::string> params;
+    std::vector<std::string> names;
+    /// the last parameter is a pack, taking the rest of the arguments
+    bool pack{false};
+};
+
+/// node's signature, leaving out self when it's a method call's receiver, or naming it when it's
+/// an explicit argument to an `mt`
+Signature signature_of(const ast_stmt_t* node, bool method) {
+    const ast_stmt_fn_decl_t& fn
+        = node->type == AST_STMT_FN_DECL ? *node->stmt.fn_decl : *node->stmt.fn_prototype;
+    const bool mt = fn.kw->type == TOK_MT;
+    Signature sig;
+    if (mt && !method) {
+        sig.params.emplace_back(fn.is_mut ? "&mut Self self" : "&Self self");
+        sig.names.emplace_back("self");
+    }
+    for (size_t i = method && !mt ? 1 : 0; i < fn.params.len; ++i) {
+        const ast_param_t* param = fn.params.start[i];
+        sig.params.emplace_back(text_of(param->first, param->last));
+        sig.names.emplace_back(param->name ? text_of(param->name, param->name) : "");
+        sig.pack = param->pack;
+    }
+
+    sig.label
+        = std::string{text_of(fn.kw, fn.kw)} + (fn.is_mut ? " mut " : " ")
+          + std::string{text_of(fn.name.start[fn.name.len - 1], fn.name.start[fn.name.len - 1])};
+    for (size_t i = 0; fn.is_generic && i < fn.generic_params.len; ++i) {
+        const ast_generic_parameter_t* param = fn.generic_params.start[i];
+        sig.label += (i == 0 ? "<" : ", ") + std::string{text_of(param->first, param->last)};
+        sig.label += i + 1 == fn.generic_params.len ? ">" : "";
+    }
+    sig.label += "(";
+    for (size_t i = 0; i < sig.params.size(); ++i) {
+        sig.label += (i == 0 ? "" : ", ") + sig.params[i];
+    }
+    sig.label += ")";
+    if (fn.return_type) {
+        sig.label += std::string{" "}
+                     + token_to_string_map()[fn.discardable ? TOK_DISCARD_RARROW : TOK_RARROW] + " "
+                     + std::string{text_of(fn.return_type->first, fn.return_type->last)};
+    }
+    return sig;
 }
 
 } // namespace
@@ -618,6 +724,65 @@ hir::OptId<hir::DefId> Analysis::member_def_at(hir::Span span) {
     return maybe_did;
 }
 
+std::optional<Analysis::Callee> Analysis::callee_at(hir::FileId fid, size_t open) {
+    const std::string_view src = db.file_source(fid);
+    size_t end = skip_whitespace_left(src, open);
+    // past explicit generic args, e.g. `f::<i32>(`
+    if (end > 0 && src[end - 1] == '>') {
+        size_t depth = 0;
+        do {
+            --end;
+            depth += src[end] == '>' ? 1 : 0;
+            depth -= src[end] == '<' ? 1 : 0;
+        } while (end > 0 && depth != 0);
+        end = skip_whitespace_left(src, end);
+        if (end >= 2 && src.substr(end - 2, 2) == "::") {
+            end = skip_whitespace_left(src, end - 2);
+        }
+    }
+    if (end == 0 || !is_ident_char(src[end - 1])) {
+        return std::nullopt;
+    }
+    const std::optional<ScopedIdentifier> ident = scoped_identifier_at(src, end - 1);
+    if (!ident || (ident->start > 0 && src[ident->start - 1] == '@')) {
+        return std::nullopt;
+    }
+    // a declaration's name, e.g. `fn f(` or `mt mut f(`
+    if (ident->components.size() == 1) {
+        const size_t word_end = skip_whitespace_left(src, ident->start);
+        size_t word_start = word_end;
+        while (word_start > 0 && is_ident_char(src[word_start - 1])) {
+            --word_start;
+        }
+        const token_type_e word = token_type_of(src.substr(word_start, word_end - word_start));
+        if (word == TOK_FN || word == TOK_MT || word == TOK_MUT) {
+            return std::nullopt;
+        }
+    }
+
+    const hir::Span span = span_at(fid, ident->start, ident->len);
+    hir::OptId<hir::DefId> did{};
+    if (!ident->member) {
+        did = db.query_def_id(span, ident->components).variable_id;
+    } else if (did = member_def_at(span); did.empty()) {
+        // while the call doesn't parse, there's no exec, so look it up on the owner's type
+        const hir::OptId<hir::TypeId> owner
+            = owner_type(fid, skip_whitespace_left(src, ident->start) - 1);
+        for (const hir::DefId member :
+             owner.has_value() ? db.members_at(owner.as_id(), span) : std::vector<hir::DefId>{}) {
+            if (db.symbol(db.def(member).name) == ident->components.back()) {
+                did = member;
+                break;
+            }
+        }
+    }
+    const ast_stmt_t* node = did.has_value() ? db.def_ast_node(did.as_id()) : nullptr;
+    if (!node || (node->type != AST_STMT_FN_DECL && node->type != AST_STMT_FN_PROTOTYPE)) {
+        return std::nullopt;
+    }
+    return Callee{.did = did.as_id(), .method = ident->member};
+}
+
 const hir::SpanIndexEntry<hir::DefId>* Analysis::var_decl_at(hir::Span span) {
     if (db.file_source(span.file_id).substr(span.start, span.len) != "var") {
         return nullptr;
@@ -781,7 +946,68 @@ std::vector<InlayHint> Analysis::inlay_hints(std::string_view path, Range range,
             hints.push_back(InlayHint{.position = name->range.end, .label = ": " + *type});
         }
     }
+
+    const size_t start = line_index(fid).offset_of(range.start, enc);
+    std::vector<Parens> calls;
+    std::vector<Parens> unclosed;
+    scan_parens(src, src.size(), calls, unclosed);
+    for (const Parens& call : calls) {
+        const std::optional<Callee> callee
+            = call.open >= start && call.open < end ? callee_at(fid, call.open) : std::nullopt;
+        if (!callee) {
+            continue;
+        }
+        const Signature sig = signature_of(db.def_ast_node(callee->did), callee->method);
+        size_t arg_start = call.open + 1;
+        // a pack's arguments have no one name, so they're left unnamed
+        for (size_t i = 0;
+             i < sig.names.size() - static_cast<size_t>(sig.pack) && i <= call.commas.size(); ++i) {
+            const size_t arg_end
+                = skip_whitespace_left(src, i < call.commas.size() ? call.commas[i] : call.close);
+            while (arg_start < arg_end && is_whitespace(src[arg_start])) {
+                ++arg_start;
+            }
+            // an argument named like its parameter already says it
+            if (arg_start < arg_end && src.substr(arg_start, arg_end - arg_start) != sig.names[i]) {
+                hints.push_back(InlayHint{.position = line_index(fid).position_of(arg_end, enc),
+                                          .label = ": " + sig.names[i],
+                                          .kind = InlayHintKind::parameter});
+            }
+            arg_start = i < call.commas.size() ? call.commas[i] + 1 : call.close;
+        }
+    }
     return hints;
+}
+
+std::optional<SignatureHelp> Analysis::signature_help(std::string_view path, Position pos,
+                                                      PositionEncoding enc) {
+    const hir::OptId<hir::FileId> maybe_fid = db.file_id_for_path(path);
+    if (maybe_fid.empty()) {
+        return std::nullopt;
+    }
+    const hir::FileId fid = maybe_fid.as_id();
+    std::vector<Parens> closed;
+    std::vector<Parens> open;
+    scan_parens(db.file_source(fid), line_index(fid).offset_of(pos, enc), closed, open);
+    // the innermost call, past any groupings within its arguments
+    for (auto it = open.rbegin(); it != open.rend(); ++it) {
+        const std::optional<Callee> callee = callee_at(fid, it->open);
+        if (!callee) {
+            continue;
+        }
+        Signature sig = signature_of(db.def_ast_node(callee->did), callee->method);
+        const std::string* doc = doc_comment_of(db.def(callee->did));
+        // a pack takes the rest of the arguments
+        const size_t arg
+            = sig.pack ? std::min(it->commas.size(), sig.params.size() - 1) : it->commas.size();
+        return SignatureHelp{
+            .label = std::move(sig.label),
+            .documentation = doc ? *doc : std::string{},
+            .parameters = std::move(sig.params),
+            .active_parameter = static_cast<uint32_t>(arg),
+        };
+    }
+    return std::nullopt;
 }
 
 std::vector<Location> Analysis::definition(std::string_view path, Position pos,
@@ -818,6 +1044,22 @@ std::optional<Hover> Analysis::hover(std::string_view path, Position pos, Positi
         return std::nullopt;
     }
     const hir::FileId fid = maybe_fid.as_id();
+
+    // an `@` builtin, hovered on its name or its `@`
+    const std::string_view src = db.file_source(fid);
+    size_t at = line_index(fid).offset_of(pos, enc);
+    at += static_cast<size_t>(at < src.size() && src[at] == '@');
+    if (const std::optional<ScopedIdentifier> ident = scoped_identifier_at(src, at);
+        ident && ident->components.size() == 1 && ident->start > 0
+        && src[ident->start - 1] == '@') {
+        std::optional<std::string> doc = ContextDatabase::builtin_doc("@" + ident->components[0]);
+        if (!doc) {
+            return std::nullopt;
+        }
+        return Hover{.contents = *std::move(doc),
+                     .range = line_index(fid).range_of(ident->start - 1, ident->len + 1, enc)};
+    }
+
     const std::optional<Resolved> resolved = resolve(fid, pos, enc);
     if (!resolved) {
         return std::nullopt;

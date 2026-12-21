@@ -96,7 +96,24 @@ void to_json(json::Value& j, const CompletionItem& item) {
 }
 
 void to_json(json::Value& j, const InlayHint& hint) {
-    j = {{"position", hint.position}, {"label", hint.label}, {"kind", 1}}; // 1 is a type hint
+    j = {{"position", hint.position},
+         {"label", hint.label},
+         {"kind", static_cast<int32_t>(hint.kind)}};
+}
+
+void to_json(json::Value& j, const SignatureHelp& help) {
+    json::Value signature = {{"label", help.label}, {"parameters", json::Value::array()}};
+    for (const std::string& param : help.parameters) {
+        signature["parameters"].push_back({{"label", param}});
+    }
+    if (!help.documentation.empty()) {
+        signature["documentation"] = {{"kind", "markdown"}, {"value", help.documentation}};
+    }
+    j = {
+        {"signatures", json::Value::array({std::move(signature)})},
+        {"activeSignature", 0},
+        {"activeParameter", help.active_parameter},
+    };
 }
 
 } // namespace lsp

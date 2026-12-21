@@ -98,9 +98,15 @@ class Analysis {
     [[nodiscard]] std::vector<CompletionItem> completion(std::string_view path, Position pos,
                                                          PositionEncoding enc);
 
-    /// the types `var` declarations in a range infer, shown after their names
+    /// the types `var` declarations in a range infer, shown after their names, and the parameter
+    /// each call argument in it is passed as, shown after the argument
     [[nodiscard]] std::vector<InlayHint> inlay_hints(std::string_view path, Range range,
                                                      PositionEncoding enc);
+
+    /// the signature of the innermost call a position is in the arguments of, with the argument
+    /// it's on active
+    [[nodiscard]] std::optional<SignatureHelp> signature_help(std::string_view path, Position pos,
+                                                              PositionEncoding enc);
 
   private:
     /// the identifier at a position and what it resolves to
@@ -113,6 +119,17 @@ class Analysis {
 
     [[nodiscard]] std::optional<Resolved> resolve(hir::FileId fid, Position pos,
                                                   PositionEncoding enc);
+
+    /// a function a `(` calls, and whether it's called as a method (so its receiver isn't an
+    /// argument)
+    struct Callee {
+        hir::DefId did;
+        bool method;
+    };
+
+    /// what the `(` at open calls, nullopt if it isn't a call (e.g. a grouping, a builtin, or a
+    /// declaration's parameters)
+    [[nodiscard]] std::optional<Callee> callee_at(hir::FileId fid, size_t open);
 
     /// the member a member access or method call names at span, as sema solved it
     [[nodiscard]] hir::OptId<hir::DefId> member_def_at(hir::Span span);

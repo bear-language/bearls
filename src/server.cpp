@@ -107,13 +107,14 @@ void Server::handle_message(std::string_view raw) {
 
 void Server::handle_request(const json::Value& id, std::string_view method,
                             const json::Value& params) {
-    static constexpr std::array<std::pair<std::string_view, RequestHandler>, 8> HANDLERS{{
+    static constexpr std::array<std::pair<std::string_view, RequestHandler>, 9> HANDLERS{{
         {"initialize", &Server::on_initialize},
         {"shutdown", &Server::on_shutdown},
         {"textDocument/definition", &Server::on_definition},
         {"textDocument/hover", &Server::on_hover},
         {"textDocument/completion", &Server::on_completion},
         {"textDocument/inlayHint", &Server::on_inlay_hint},
+        {"textDocument/signatureHelp", &Server::on_signature_help},
         {"textDocument/codeAction", &Server::on_code_action},
         {"workspace/executeCommand", &Server::on_execute_command},
     }};
@@ -231,6 +232,7 @@ void Server::on_initialize(const json::Value& id, const json::Value& params) {
                              {"hoverProvider", true},
                              {"completionProvider", {{"triggerCharacters", {"."}}}},
                              {"inlayHintProvider", true},
+                             {"signatureHelpProvider", {{"triggerCharacters", {"(", ","}}}},
                              {"codeActionProvider", true},
                              {"executeCommandProvider",
                               {{"commands", json::Value::array({SHOW_LOCATION_COMMAND})}}},
@@ -314,6 +316,22 @@ void Server::on_inlay_hint(const json::Value& id, const json::Value& params) {
         }
     }
     send_result(id, std::move(hints));
+}
+
+void Server::on_signature_help(const json::Value& id, const json::Value& params) {
+    const std::optional<Position> pos = parse_position(json::get(params, "position"));
+    if (!pos) {
+        send_error(id, ErrorCode::invalid_params, "missing or malformed position");
+        return;
+    }
+    std::optional<SignatureHelp> help;
+    if (Document* doc = find_document(params)) {
+        ensure_fresh();
+        if (Analysis* analysis = analysis_of(*doc)) {
+            help = analysis->signature_help(doc->path, *pos, encoding);
+        }
+    }
+    send_result(id, help ? json::Value(*help) : json::Value(nullptr));
 }
 
 void Server::on_code_action(const json::Value& id, const json::Value& params) {

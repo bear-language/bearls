@@ -687,6 +687,123 @@ def completion_and_inlay_hints(server):
     assert c.shutdown() == 0
 
 
+CALLS = """
+struct Counter {
+    i32 n;
+    mt mut add_to(i32 amount, i32 times) { self.n += amount * times; }
+    fn twice(Self self) -> i32 => self.n * 2
+}
+
+fn pack_sum<P>(i32 base, P ... rest) -> i32 => base + @sizeof(P) as i32
+
+fn calls(i32 amount) -> i32 {
+    mut Counter c = {.n = 0};
+    c.add_to(amount, 3);
+    Counter..add_to(&mut c, 1, 2);
+    var t = c.twice();
+    return pack_sum(t, 1, 2) + add(1, (2));
+}
+"""
+
+
+@test
+def argument_inlay_hints(server):
+    c = Client(server, ["utf-8"])
+    text = MAIN.read_text() + CALLS
+    uri = open_doc(c, MAIN, text)
+    c.diagnostics_for(uri)
+    everything = {"start": {"line": 0, "character": 0}, "end": {"line": text.count("\n") + 1, "character": 0}}
+    hints = c.request("textDocument/inlayHint", {"textDocument": {"uri": uri}, "range": everything})
+    shown = {(h["position"]["line"], h["position"]["character"]): h["label"] for h in hints if h["kind"] == 2}
+
+    def after(needle, arg):
+        line, col = position_of(text, needle)
+        return line, col + needle.index(arg) + len(arg)
+
+    want = {
+        after("add(GLOBAL, math", "GLOBAL"): ": a",
+        after("math..square(3))", "math..square(3)"): ": b",
+        after("square(3)", "3"): ": v",
+        # a method call's receiver isn't an argument, but an `mt` called statically takes it first,
+        # and an argument named like its parameter needs no hint
+        after("add_to(amount, 3)", "3"): ": times",
+        after("add_to(&mut c, 1, 2)", "&mut c"): ": self",
+        after("add_to(&mut c, 1, 2)", "1"): ": amount",
+        after("add_to(&mut c, 1, 2)", "2"): ": times",
+        # a pack's arguments are left unnamed, and a grouping isn't a call
+        after("pack_sum(t", "t"): ": base",
+        after("add(1, (2))", "1"): ": a",
+        after("add(1, (2))", "(2)"): ": b",
+    }
+    assert shown == want, (shown, want)
+    assert c.shutdown() == 0
+
+
+@test
+def signature_help_as_you_type(server):
+    c = Client(server, ["utf-8"])
+    text = MAIN.read_text() + CALLS
+    uri = open_doc(c, MAIN, text)
+    c.diagnostics_for(uri)
+
+    def help_at(needle, offset):
+        line, col = position_of(text, needle)
+        position = {"line": line, "character": col + offset}
+        return c.request("textDocument/signatureHelp", {"textDocument": {"uri": uri}, "position": position})
+
+    def check(help, label, params, active):
+        assert help is not None, label
+        [sig] = help["signatures"]
+        assert sig["label"] == label, (sig, label)
+        assert [p["label"] for p in sig["parameters"]] == params, sig
+        assert help["activeParameter"] == active, (help, active)
+        return sig
+
+    sig = check(help_at("add(GLOBAL", 4), "fn add(i32 a, i32 b) -> i32", ["i32 a", "i32 b"], 0)
+    assert sig["documentation"]["value"] == "adds two numbers", sig
+    # the innermost call, past a grouping
+    check(help_at("square(3)", 7), "fn square(i32 v) -> i32", ["i32 v"], 0)
+    check(help_at("add(1, (2))", 8), "fn add(i32 a, i32 b) -> i32", ["i32 a", "i32 b"], 1)
+    check(help_at("add_to(amount, 3)", 15), "mt mut add_to(i32 amount, i32 times)", ["i32 amount", "i32 times"], 1)
+    check(
+        help_at("add_to(&mut c, 1, 2)", 7),
+        "mt mut add_to(&mut Self self, i32 amount, i32 times)",
+        ["&mut Self self", "i32 amount", "i32 times"],
+        0,
+    )
+    # a pack takes the rest
+    check(help_at("pack_sum(t, 1, 2)", 16), "fn pack_sum<P>(i32 base, P ... rest) -> i32", ["i32 base", "P ... rest"], 1)
+    # outside of any call's arguments
+    assert help_at("fn calls", 0) is None
+
+    # while the call doesn't parse yet
+    typing = text.replace("var t = c.twice();", "var t = c.add_to(amount, ")
+    c.change_doc(uri, 2, typing)
+    c.diagnostics_for(uri)
+    line, col = position_of(typing, "add_to(amount, ")
+    position = {"line": line, "character": col + len("add_to(amount, ")}
+    help = c.request("textDocument/signatureHelp", {"textDocument": {"uri": uri}, "position": position})
+    check(help, "mt mut add_to(i32 amount, i32 times)", ["i32 amount", "i32 times"], 1)
+    assert c.shutdown() == 0
+
+
+@test
+def hover_on_builtins(server):
+    c = Client(server, ["utf-8"])
+    text = MAIN.read_text() + CALLS
+    uri = open_doc(c, MAIN, text)
+    c.diagnostics_for(uri)
+    line, col = position_of(text, "@sizeof")
+    # on its name or its `@`, covering both
+    for offset in (0, 3):
+        hover = c.hover(uri, line, col + offset)
+        assert hover["contents"]["value"].startswith("```bear\n@sizeof(Type)\n```"), hover
+        assert hover["range"] == {
+            "start": {"line": line, "character": col},
+            "end": {"line": line, "character": col + len("@sizeof")},
+        }, hover
+    assert c.shutdown() == 0
+
 def start_of(diag: dict) -> tuple[int, int]:
     start = diag["range"]["start"]
     return start["line"], start["character"]

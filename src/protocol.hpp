@@ -108,9 +108,23 @@ struct CompletionItem {
 };
 
 /// a type shown after a name declared without one
+enum class InlayHintKind : uint8_t { type = 1, parameter = 2 };
+
 struct InlayHint {
     Position position;
     std::string label;
+    InlayHintKind kind{InlayHintKind::type};
+};
+
+/// the one signature of the function being called
+struct SignatureHelp {
+    /// e.g. `fn add(i32 a, i32 b) -> i32`
+    std::string label;
+    /// markdown, empty for none
+    std::string documentation;
+    /// each parameter as written in label
+    std::vector<std::string> parameters;
+    uint32_t active_parameter;
 };
 
 /// JSON-RPC and LSP error codes
@@ -138,6 +152,7 @@ void to_json(json::Value& j, const Diagnostic& diag);
 void to_json(json::Value& j, const Hover& hover);
 void to_json(json::Value& j, const CompletionItem& item);
 void to_json(json::Value& j, const InlayHint& hint);
+void to_json(json::Value& j, const SignatureHelp& help);
 
 } // namespace lsp
 
