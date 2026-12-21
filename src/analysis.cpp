@@ -14,6 +14,8 @@
 #include "utils/vector.h"
 #include <algorithm>
 #include <cstdint>
+#include <filesystem>
+#include <system_error>
 #include <tuple>
 #include <unordered_set>
 #include <utility>
@@ -876,6 +878,52 @@ std::optional<CompletionItemKind> completion_kind(const hir::Def& def, const ast
     }
 }
 
+/// where the string literal a position is in starts (past its quote), if its line starts with
+/// `import`
+std::optional<size_t> import_path_start(std::string_view src, size_t cursor) {
+    constexpr std::string_view IMPORT = "import";
+    size_t at = src.substr(0, cursor).rfind('\n') + 1; // 0 for the first line
+    while (at < cursor && is_whitespace(src[at])) {
+        ++at;
+    }
+    const std::string_view line = src.substr(at, cursor - at);
+    if (!line.starts_with(IMPORT) || line.size() == IMPORT.size()
+        || is_ident_char(line[IMPORT.size()]) || std::ranges::count(line, '"') % 2 == 0) {
+        return std::nullopt;
+    }
+    return at + line.rfind('"') + 1;
+}
+
+std::vector<CompletionItem> Analysis::import_completion(hir::FileId fid, std::string_view dir,
+                                                        size_t start, size_t cursor,
+                                                        PositionEncoding enc) {
+    namespace fs = std::filesystem;
+    const Range typed = line_index(fid).range_of(start, cursor - start, enc);
+    std::vector<CompletionItem> items;
+    std::unordered_set<std::string> seen;
+    for (const fs::path& base : db.import_dirs_for(fid)) {
+        std::error_code err;
+        for (fs::directory_iterator it{base / dir, err}; !err && it != fs::directory_iterator{};
+             it.increment(err)) {
+            std::error_code ignored;
+            const bool folder = it->is_directory(ignored);
+            std::string name = it->path().filename().string();
+            if (name.starts_with('.') || (!folder && it->path().extension() != ".br")) {
+                continue;
+            }
+            name += folder ? "/" : "";
+            // the same path in a later directory is the same thing to type
+            if (seen.insert(name).second) {
+                items.push_back(CompletionItem{.label = std::move(name),
+                                               .kind = folder ? CompletionItemKind::folder
+                                                              : CompletionItemKind::file,
+                                               .replaces = typed});
+            }
+        }
+    }
+    return items;
+}
+
 std::vector<CompletionItem> Analysis::completion(std::string_view path, Position pos,
                                                  PositionEncoding enc) {
     const hir::OptId<hir::FileId> maybe_fid = db.file_id_for_path(path);
@@ -886,6 +934,16 @@ std::vector<CompletionItem> Analysis::completion(std::string_view path, Position
     const std::string_view src = db.file_source(fid);
     const size_t cursor
         = std::min(static_cast<size_t>(line_index(fid).offset_of(pos, enc)), src.size());
+    if (const std::optional<size_t> path_start = import_path_start(src, cursor)) {
+        const std::string_view path_typed = src.substr(*path_start, cursor - *path_start);
+        const size_t dir_len = path_typed.rfind('/') + 1; // 0 when there's no directory yet
+        return import_completion(fid, path_typed.substr(0, dir_len), *path_start + dir_len, cursor,
+                                 enc);
+    }
+    // these only trigger completion for the sake of imports
+    if (cursor > 0 && (src[cursor - 1] == '"' || src[cursor - 1] == '/')) {
+        return {};
+    }
     size_t start = cursor;
     while (start > 0 && is_ident_char(src[start - 1])) {
         --start;

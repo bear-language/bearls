@@ -96,6 +96,8 @@ enum class CompletionItemKind : uint8_t {
     module = 9,
     enum_ = 13,
     keyword = 14,
+    file = 17,
+    folder = 19,
     enum_member = 20,
     struct_ = 22,
     type_parameter = 25,

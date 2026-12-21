@@ -94,7 +94,8 @@ class Analysis {
     explicit_type_fix(std::string_view path, Position pos, PositionEncoding enc);
 
     /// what can be written where the identifier at a position is being typed: a member after
-    /// `.`, a name through the path before `..`, else any name in scope
+    /// `.`, a name through the path before `..`, a builtin after `@`, a file or directory in an
+    /// import's path, else any name in scope
     [[nodiscard]] std::vector<CompletionItem> completion(std::string_view path, Position pos,
                                                          PositionEncoding enc);
 
@@ -126,6 +127,13 @@ class Analysis {
         hir::DefId did;
         bool method;
     };
+
+    /// what continues an import's path, where start is its last component's and dir is what's
+    /// before that
+    [[nodiscard]] std::vector<CompletionItem> import_completion(hir::FileId fid,
+                                                                std::string_view dir, size_t start,
+                                                                size_t cursor,
+                                                                PositionEncoding enc);
 
     /// what the `(` at open calls, nullopt if it isn't a call (e.g. a grouping, a builtin, or a
     /// declaration's parameters)

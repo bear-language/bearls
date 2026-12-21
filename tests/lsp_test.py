@@ -664,7 +664,7 @@ def completion_and_inlay_hints(server):
     def labels(needle, offset):
         line, col = position_of(text, needle)
         position = {"line": line, "character": col + offset}
-        items = c.request("textDocument/completion", {"textDocument": {"uri": uri}, "position": position})
+        items = c.request("textDocument/completion", {"textDocument": {"uri": uri}, "position": position})["items"]
         return {item["label"] for item in items}
 
     # members `.` reaches, even while the access doesn't parse, and names through a path, but not hid ones
@@ -815,7 +815,7 @@ def completion_of_builtins(server):
         line, col = position_of(text, typed)
         end = col + len(typed.rstrip(";"))
         params = {"textDocument": {"uri": uri}, "position": {"line": line, "character": end}}
-        items = {item["label"]: item for item in c.request("textDocument/completion", params)}
+        items = {item["label"]: item for item in c.request("textDocument/completion", params)["items"]}
         assert {"@sizeof", "@forward", "@err"} <= items.keys() and "typing" not in items, items.keys()
         # replaces the `@` too, so it's never doubled
         assert items["@sizeof"]["textEdit"] == {
@@ -1103,6 +1103,39 @@ def without_project_file_each_document_stands_alone(server):
     assert c.diagnostics_for(util_uri) == []
     assert "analyzed project" not in c.log(), c.log()
     assert own_analyses(c, root / "util.br") == 1, c.log()
+    assert c.shutdown() == 0
+
+
+@test
+def completion_of_import_paths(server):
+    repo, project = make_repo("import-paths = lib\n")
+    (project / "notes.txt").write_text("")
+    (project / "nested").mkdir()
+    (project / "nested" / "deep.br").write_text("")
+    std = repo / "bear" / "std"
+    std.mkdir(parents=True)
+    for name in ("bear.br", "arrlist.br"):
+        (std / name).write_text("")
+    main = project / "main.br"
+    lines = ['import "', '  import "ne', 'import "nested/";', 'import "std/ar', 'str s = "', "import"]
+    c = Client(server, ["utf-8"], root=repo)
+    uri = open_doc(c, main, "\n".join(lines))
+    c.diagnostics_for(uri)
+
+    def complete(line, col):
+        params = {"textDocument": {"uri": uri}, "position": {"line": line, "character": col}}
+        return c.request("textDocument/completion", params)
+
+    # next to the file, on the import paths, and the std, but only what can be imported
+    names = {item["label"] for item in complete(0, len(lines[0]))["items"]}
+    assert {"main.br", "nested/", "util.br", "std/"} <= names and "notes.txt" not in names, names
+    # just the component being typed is replaced
+    [nested] = [item for item in complete(1, len(lines[1]))["items"] if item["label"] == "nested/"]
+    assert nested["textEdit"]["range"]["start"] == {"line": 1, "character": lines[1].index("ne")}, nested
+    assert [item["label"] for item in complete(2, len('import "nested/'))["items"]] == ["deep.br"]
+    assert "arrlist.br" in {item["label"] for item in complete(3, len(lines[3]))["items"]}
+    # not in other strings, and nothing's cached for what's typed next
+    assert complete(4, len(lines[4])) == {"isIncomplete": True, "items": []}
     assert c.shutdown() == 0
 
 

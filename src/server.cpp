@@ -230,7 +230,7 @@ void Server::on_initialize(const json::Value& id, const json::Value& params) {
                               }},
                              {"definitionProvider", true},
                              {"hoverProvider", true},
-                             {"completionProvider", {{"triggerCharacters", {".", "@"}}}},
+                             {"completionProvider", {{"triggerCharacters", {".", "@", "\"", "/"}}}},
                              {"inlayHintProvider", true},
                              {"signatureHelpProvider", {{"triggerCharacters", {"(", ","}}}},
                              {"codeActionProvider", true},
@@ -297,7 +297,9 @@ void Server::on_completion(const json::Value& id, const json::Value& params) {
             }
         }
     }
-    send_result(id, std::move(items));
+    // incomplete when empty, so that editors ask again as more is typed
+    const bool empty = items.empty();
+    send_result(id, {{"isIncomplete", empty}, {"items", std::move(items)}});
 }
 
 void Server::on_inlay_hint(const json::Value& id, const json::Value& params) {
