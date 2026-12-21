@@ -15,6 +15,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <tuple>
+#include <unordered_set>
 #include <utility>
 #include <variant>
 
@@ -554,20 +555,24 @@ void Analysis::add_fixes(hir::DiagnosticId did, const Location& loc, const std::
 
 std::optional<std::pair<ScopedIdentifier, hir::Span>>
 Analysis::identifier_at(hir::FileId fid, Position pos, PositionEncoding enc) {
-    const LineIndex& lines = line_index(fid);
     std::optional<ScopedIdentifier> ident
-        = scoped_identifier_at(db.file_source(fid), lines.offset_of(pos, enc));
+        = scoped_identifier_at(db.file_source(fid), line_index(fid).offset_of(pos, enc));
     if (!ident) {
         return std::nullopt;
     }
+    const hir::Span span = span_at(fid, ident->start, ident->len);
+    return std::pair{*std::move(ident), span};
+}
+
+hir::Span Analysis::span_at(hir::FileId fid, size_t start, size_t len) {
     hir::Span span = hir::Span::generated();
     span.file_id = fid;
-    span.start = static_cast<hir::HirSize>(ident->start);
-    span.len = static_cast<hir::HirSize>(ident->len);
-    const Position byte_pos = lines.position_of(ident->start, PositionEncoding::utf8);
+    span.start = static_cast<hir::HirSize>(start);
+    span.len = static_cast<hir::HirSize>(len);
+    const Position byte_pos = line_index(fid).position_of(start, PositionEncoding::utf8);
     span.line = byte_pos.line;
     span.col = byte_pos.character;
-    return std::pair{*std::move(ident), span};
+    return span;
 }
 
 std::optional<Analysis::Resolved> Analysis::resolve(hir::FileId fid, Position pos,
@@ -629,19 +634,154 @@ std::optional<DiagnosticFix> Analysis::explicit_type_fix(std::string_view path, 
         return std::nullopt;
     }
     const auto found = identifier_at(maybe_fid.as_id(), pos, enc);
-    const hir::SpanIndexEntry<hir::DefId>* decl = found ? var_decl_at(found->second) : nullptr;
-    if (!decl || decl->dirty()) {
-        return std::nullopt;
-    }
-    // a `mut` is written after the `var`, so it isn't part of what replaces it
-    const std::optional<std::string> type = db.type_to_string_at(
-        db.with_mut(db.def(decl->id).as<hir::DefVariable>().type_id, false), found->second);
-    const std::optional<Location> loc = location_of(found->second, enc);
-    if (!type || !loc) {
+    const std::optional<std::string> type = found ? explicit_type_at(found->second) : std::nullopt;
+    const std::optional<Location> loc = type ? location_of(found->second, enc) : std::nullopt;
+    if (!loc) {
         return std::nullopt;
     }
     return DiagnosticFix{
         .title = "replace `var` with `" + *type + "`", .location = *loc, .new_text = *type};
+}
+
+std::optional<std::string> Analysis::explicit_type_at(hir::Span span) {
+    const hir::SpanIndexEntry<hir::DefId>* decl = var_decl_at(span);
+    if (!decl || decl->dirty()) {
+        return std::nullopt;
+    }
+    // a `mut` is written after the `var`, so it isn't part of what replaces it
+    return db.type_to_string_at(db.with_mut(db.def(decl->id).as<hir::DefVariable>().type_id, false),
+                                span);
+}
+
+hir::OptId<hir::TypeId> Analysis::owner_type(hir::FileId fid, size_t dot) {
+    if (dot == 0) {
+        return {};
+    }
+    const hir::SpanIndexEntry<hir::ExecId>* entry = db.exec_for_span(span_at(fid, dot - 1, 1));
+    if (entry && entry->span.start + entry->span.len == dot) {
+        return entry->dirty() ? hir::OptId<hir::TypeId>{} : db.type_of_exec(entry->id);
+    }
+    // while the access doesn't parse, there's no exec, but a variable still has its type
+    const std::optional<ScopedIdentifier> ident
+        = scoped_identifier_at(db.file_source(fid), dot - 1);
+    if (!ident || ident->member) {
+        return {};
+    }
+    const hir::OptId<hir::DefId> did
+        = db.query_def_id(span_at(fid, ident->start, ident->len), ident->components).variable_id;
+    if (did.empty() || !db.def(did.as_id()).holds<hir::DefVariable>()) {
+        return {};
+    }
+    return db.def(did.as_id()).as<hir::DefVariable>().type_id;
+}
+
+/// how an editor shows a completion of def
+std::optional<CompletionItemKind> completion_kind(const hir::Def& def, const ast_stmt_t* node,
+                                                  bool member) {
+    if (def.holds<hir::DefVariable>()) {
+        return member ? CompletionItemKind::field : CompletionItemKind::variable;
+    }
+    if (def.holds<hir::DefDeftype>()) {
+        return CompletionItemKind::type_parameter;
+    }
+    // unresolved defs only have their declarations
+    switch (node ? node->type : AST_STMT_INVALID) {
+    case AST_STMT_FN_DECL:
+    case AST_STMT_FN_PROTOTYPE:
+        return member ? CompletionItemKind::method : CompletionItemKind::function;
+    case AST_STMT_VAR_DECL:
+    case AST_STMT_VAR_INIT_DECL:
+        return member ? CompletionItemKind::field : CompletionItemKind::variable;
+    case AST_STMT_STRUCT_DEF:
+    case AST_STMT_UNION_DEF:
+        return CompletionItemKind::struct_;
+    case AST_STMT_VARIANT_DEF:
+        return CompletionItemKind::enum_;
+    case AST_STMT_VARIANT_FIELD_DECL:
+        return CompletionItemKind::enum_member;
+    case AST_STMT_CONTRACT_DEF:
+        return CompletionItemKind::interface;
+    case AST_STMT_DEFTYPE:
+        return CompletionItemKind::type_parameter;
+    case AST_STMT_MODULE:
+    case AST_STMT_FILE:
+        return CompletionItemKind::module;
+    default:
+        return std::nullopt;
+    }
+}
+
+std::vector<CompletionItem> Analysis::completion(std::string_view path, Position pos,
+                                                 PositionEncoding enc) {
+    const hir::OptId<hir::FileId> maybe_fid = db.file_id_for_path(path);
+    if (maybe_fid.empty()) {
+        return {};
+    }
+    const hir::FileId fid = maybe_fid.as_id();
+    const std::string_view src = db.file_source(fid);
+    size_t start = std::min(static_cast<size_t>(line_index(fid).offset_of(pos, enc)), src.size());
+    while (start > 0 && is_ident_char(src[start - 1])) {
+        --start;
+    }
+    const hir::Span at = span_at(fid, start, 0);
+    const bool member = start > 0 && src[start - 1] == '.' && (start == 1 || src[start - 2] != '.');
+    std::vector<hir::DefId> dids;
+    if (member) {
+        const hir::OptId<hir::TypeId> owner = owner_type(fid, start - 1);
+        dids = owner.has_value() ? db.members_at(owner.as_id(), at) : dids;
+    } else if (start >= 3 && src.substr(start - 2, 2) == "..") {
+        // the path ends with the identifier right before the `..`
+        const std::optional<ScopedIdentifier> qualifier = scoped_identifier_at(src, start - 3);
+        if (qualifier && !qualifier->member) {
+            dids = db.names_at(at, qualifier->components);
+        }
+    } else {
+        dids = db.names_at(at, {});
+    }
+
+    std::vector<CompletionItem> items;
+    items.reserve(dids.size());
+    for (const hir::DefId did : dids) {
+        const hir::Def& def = db.def(did);
+        items.push_back(CompletionItem{
+            .label = std::string{db.symbol(def.name)},
+            .kind = completion_kind(def, db.def_ast_node(did), member),
+            .detail = def.holds<hir::DefVariable>()
+                          ? db.type_to_string_as_mentioned(def.as<hir::DefVariable>().type_id)
+                          : std::string{},
+        });
+    }
+    return items;
+}
+
+std::vector<InlayHint> Analysis::inlay_hints(std::string_view path, Range range,
+                                             PositionEncoding enc) {
+    const hir::OptId<hir::FileId> maybe_fid = db.file_id_for_path(path);
+    if (maybe_fid.empty()) {
+        return {};
+    }
+    const hir::FileId fid = maybe_fid.as_id();
+    const std::string_view src = db.file_source(fid);
+    const size_t end = line_index(fid).offset_of(range.end, enc);
+    std::vector<InlayHint> hints;
+    std::unordered_set<hir::HirId> seen;
+    for (std::optional<size_t> at = find_identifier(
+             src, line_index(fid).offset_of(range.start, enc), std::string_view::npos, "var");
+         at && *at < end; at = find_identifier(src, *at + 1, std::string_view::npos, "var")) {
+        const hir::Span var = span_at(fid, *at, 3);
+        const hir::SpanIndexEntry<hir::DefId>* decl = var_decl_at(var);
+        // a `var` in a string or comment within a declaration finds the declaration again
+        if (!decl || !seen.insert(decl->id.raw()).second) {
+            continue;
+        }
+        const std::optional<std::string> type = explicit_type_at(var);
+        const std::optional<Location> name
+            = type ? location_of(db.def(decl->id), enc) : std::nullopt;
+        if (name) {
+            hints.push_back(InlayHint{.position = name->range.end, .label = ": " + *type});
+        }
+    }
+    return hints;
 }
 
 std::vector<Location> Analysis::definition(std::string_view path, Position pos,

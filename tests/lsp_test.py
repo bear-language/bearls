@@ -630,6 +630,63 @@ def member_access_and_var_types(server):
     assert c.shutdown() == 0
 
 
+COMPLETION = """
+mod shapes {
+    struct Sq {
+        i32 side;
+        hid i32 id;
+        mt area() -> i32 => self.side * self.side
+        fn unit() -> Sq => Sq{.side = 1, .id = 0}
+    }
+    hid fn helper() -> i32 => 1
+}
+
+fn completes() -> i32 {
+    var sq = shapes..Sq..unit();
+    var n = sq.side;
+    var later = n;
+    return later;
+}
+
+fn broken(shapes..Sq sq) {
+    var m = sq.
+}
+"""
+
+
+@test
+def completion_and_inlay_hints(server):
+    c = Client(server, ["utf-8"])
+    text = MAIN.read_text() + COMPLETION
+    uri = open_doc(c, MAIN, text)
+    c.diagnostics_for(uri)
+
+    def labels(needle, offset):
+        line, col = position_of(text, needle)
+        position = {"line": line, "character": col + offset}
+        items = c.request("textDocument/completion", {"textDocument": {"uri": uri}, "position": position})
+        return {item["label"] for item in items}
+
+    # members `.` reaches, even while the access doesn't parse, and names through a path, but not hid ones
+    assert labels("sq.\n}", 3) == {"side", "area"}
+    assert labels("Sq..unit", 0) == {"Sq"}
+    # names in scope, but not locals declared later
+    names = labels("var later", 0)
+    assert {"sq", "n", "shapes", "completes"} <= names and "later" not in names, names
+
+    everything = {"start": {"line": 0, "character": 0}, "end": {"line": text.count("\n") + 1, "character": 0}}
+    hints = c.request("textDocument/inlayHint", {"textDocument": {"uri": uri}, "range": everything})
+    shown = {(h["position"]["line"], h["position"]["character"]): h["label"] for h in hints}
+    # after each `var`'s name, written as it would be there, but not for a failed inference
+    line, col = position_of(text, "sq = shapes")
+    assert shown[(line, col + 2)] == ": shapes..Sq", shown
+    line, col = position_of(text, "later")
+    assert shown[(line, col + 5)] == ": i32", shown
+    line, col = position_of(text, "m = sq.")
+    assert (line, col + 1) not in shown, shown
+    assert c.shutdown() == 0
+
+
 def start_of(diag: dict) -> tuple[int, int]:
     start = diag["range"]["start"]
     return start["line"], start["character"]

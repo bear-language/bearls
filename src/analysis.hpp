@@ -93,6 +93,15 @@ class Analysis {
     [[nodiscard]] std::optional<DiagnosticFix>
     explicit_type_fix(std::string_view path, Position pos, PositionEncoding enc);
 
+    /// what can be written where the identifier at a position is being typed: a member after
+    /// `.`, a name through the path before `..`, else any name in scope
+    [[nodiscard]] std::vector<CompletionItem> completion(std::string_view path, Position pos,
+                                                         PositionEncoding enc);
+
+    /// the types `var` declarations in a range infer, shown after their names
+    [[nodiscard]] std::vector<InlayHint> inlay_hints(std::string_view path, Range range,
+                                                     PositionEncoding enc);
+
   private:
     /// the identifier at a position and what it resolves to
     struct Resolved {
@@ -110,6 +119,15 @@ class Analysis {
 
     /// the declaration of the `var` keyword at span, nullptr if span isn't one
     [[nodiscard]] const hir::SpanIndexEntry<hir::DefId>* var_decl_at(hir::Span span);
+
+    /// the type written in place of the `var` keyword at span, nullopt if there's none to write
+    [[nodiscard]] std::optional<std::string> explicit_type_at(hir::Span span);
+
+    /// the type of the expression that ends at a `.`, as sema solved it
+    [[nodiscard]] hir::OptId<hir::TypeId> owner_type(hir::FileId fid, size_t dot);
+
+    /// a span over a file's source bytes
+    [[nodiscard]] hir::Span span_at(hir::FileId fid, size_t start, size_t len);
 
     /// the span of the identifier at a position, nullopt if there's none
     [[nodiscard]] std::optional<std::pair<ScopedIdentifier, hir::Span>>

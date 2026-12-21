@@ -85,4 +85,18 @@ void to_json(json::Value& j, const Hover& hover) {
     };
 }
 
+void to_json(json::Value& j, const CompletionItem& item) {
+    j = {{"label", item.label}};
+    if (item.kind) {
+        j["kind"] = static_cast<int32_t>(*item.kind);
+    }
+    if (!item.detail.empty()) {
+        j["detail"] = item.detail;
+    }
+}
+
+void to_json(json::Value& j, const InlayHint& hint) {
+    j = {{"position", hint.position}, {"label", hint.label}, {"kind", 1}}; // 1 is a type hint
+}
+
 } // namespace lsp

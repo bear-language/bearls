@@ -86,6 +86,33 @@ struct Hover {
     Range range;
 };
 
+/// the CompletionItemKinds bearls uses
+enum class CompletionItemKind : uint8_t {
+    method = 2,
+    function = 3,
+    field = 5,
+    variable = 6,
+    interface = 8,
+    module = 9,
+    enum_ = 13,
+    enum_member = 20,
+    struct_ = 22,
+    type_parameter = 25,
+};
+
+struct CompletionItem {
+    std::string label;
+    std::optional<CompletionItemKind> kind;
+    /// e.g. a variable's type, empty for none
+    std::string detail;
+};
+
+/// a type shown after a name declared without one
+struct InlayHint {
+    Position position;
+    std::string label;
+};
+
 /// JSON-RPC and LSP error codes
 enum class ErrorCode : int32_t {
     parse_error = -32700,
@@ -109,6 +136,8 @@ void to_json(json::Value& j, const Range& range);
 void to_json(json::Value& j, const Location& loc);
 void to_json(json::Value& j, const Diagnostic& diag);
 void to_json(json::Value& j, const Hover& hover);
+void to_json(json::Value& j, const CompletionItem& item);
+void to_json(json::Value& j, const InlayHint& hint);
 
 } // namespace lsp
 
