@@ -1089,7 +1089,11 @@ std::vector<Location> Analysis::definition(std::string_view path, Position pos,
     if (maybe_fid.empty()) {
         return {};
     }
-    const std::optional<Resolved> resolved = resolve(maybe_fid.as_id(), pos, enc);
+    const hir::FileId fid = maybe_fid.as_id();
+    if (const auto file = db.imported_file_at(fid, line_index(fid).offset_of(pos, enc))) {
+        return {Location{.uri = path_to_uri(file->generic_string()), .range = {}}};
+    }
+    const std::optional<Resolved> resolved = resolve(fid, pos, enc);
     if (!resolved) {
         return {};
     }

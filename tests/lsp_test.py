@@ -265,6 +265,31 @@ def go_to_definition(server):
 
 
 @test
+def go_to_definition_of_imported_file(server):
+    c = Client(server, ["utf-8"])
+    text = (
+        "import match (std..target..OS) {\n"
+        '    None => "main.br",\n'
+        '    Windows => "nope.br",\n'
+        '    else => "util.br",\n'
+        "};\n"
+        'compt str S = "util.br";\n'
+    )
+    uri = open_doc(c, MAIN, text)
+    c.diagnostics_for(uri)
+    for needle, target in [('"main', MAIN), ('"util', UTIL)]:  # even if it isn't the one chosen
+        line, col = position_of(text, needle)
+        loc = single_location(c.definition(uri, line, col + 1))
+        assert loc["uri"] == target.as_uri(), (needle, loc)
+        assert loc["range"]["start"] == {"line": 0, "character": 0}, loc
+    # a missing file, and a string that isn't an import's
+    for needle, occ in [('"nope', 0), ('"util', 1)]:
+        line, col = position_of(text, needle, occ)
+        assert c.definition(uri, line, col + 1) is None, needle
+    assert c.shutdown() == 0
+
+
+@test
 def go_to_definition_of_rooted_path(server):
     # a leading `..` looks up from the root scope, past anything shadowing it
     c = Client(server, ["utf-8"])
