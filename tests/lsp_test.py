@@ -741,24 +741,24 @@ def argument_inlay_hints(server):
     hints = c.request("textDocument/inlayHint", {"textDocument": {"uri": uri}, "range": everything})
     shown = {(h["position"]["line"], h["position"]["character"]): h["label"] for h in hints if h["kind"] == 2}
 
-    def after(needle, arg):
+    def before(needle, arg):
         line, col = position_of(text, needle)
-        return line, col + needle.index(arg) + len(arg)
+        return line, col + needle.index(arg)
 
     want = {
-        after("add(GLOBAL, math", "GLOBAL"): ": a",
-        after("math..square(3))", "math..square(3)"): ": b",
-        after("square(3)", "3"): ": v",
+        before("add(GLOBAL, math", "GLOBAL"): "a: ",
+        before("math..square(3))", "math..square(3)"): "b: ",
+        before("square(3)", "3"): "v: ",
         # a method call's receiver isn't an argument, but an `mt` called statically takes it first,
         # and an argument named like its parameter needs no hint
-        after("add_to(amount, 3)", "3"): ": times",
-        after("add_to(&mut c, 1, 2)", "&mut c"): ": self",
-        after("add_to(&mut c, 1, 2)", "1"): ": amount",
-        after("add_to(&mut c, 1, 2)", "2"): ": times",
+        before("add_to(amount, 3)", "3"): "times: ",
+        before("add_to(&mut c, 1, 2)", "&mut c"): "self: ",
+        before("add_to(&mut c, 1, 2)", "1"): "amount: ",
+        before("add_to(&mut c, 1, 2)", "2"): "times: ",
         # a pack's arguments are left unnamed, and a grouping isn't a call
-        after("pack_sum(t", "t"): ": base",
-        after("add(1, (2))", "1"): ": a",
-        after("add(1, (2))", "(2)"): ": b",
+        before("pack_sum(t", "t"): "base: ",
+        before("add(1, (2))", "1"): "a: ",
+        before("add(1, (2))", "(2)"): "b: ",
     }
     assert shown == want, (shown, want)
     assert c.shutdown() == 0

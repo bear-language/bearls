@@ -1042,8 +1042,8 @@ std::vector<InlayHint> Analysis::inlay_hints(std::string_view path, Range range,
             }
             // an argument named like its parameter already says it
             if (arg_start < arg_end && src.substr(arg_start, arg_end - arg_start) != sig.names[i]) {
-                hints.push_back(InlayHint{.position = line_index(fid).position_of(arg_end, enc),
-                                          .label = ": " + sig.names[i],
+                hints.push_back(InlayHint{.position = line_index(fid).position_of(arg_start, enc),
+                                          .label = sig.names[i] + ": ",
                                           .kind = InlayHintKind::parameter});
             }
             arg_start = i < call.commas.size() ? call.commas[i] + 1 : call.close;
