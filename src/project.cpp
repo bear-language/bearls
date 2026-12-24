@@ -30,13 +30,28 @@ std::string_view trim(std::string_view s) noexcept {
     return s.substr(start, s.find_last_not_of(WHITESPACE) - start + 1);
 }
 
-std::vector<std::string> split_whitespace(std::string_view s) {
+/// splits on whitespace outside of double quotes, which are dropped; nullopt if one isn't closed
+std::optional<std::vector<std::string>> split_args(std::string_view s) {
     std::vector<std::string> out;
-    size_t at = s.find_first_not_of(WHITESPACE);
-    while (at != std::string_view::npos) {
-        const size_t end = s.find_first_of(WHITESPACE, at);
-        out.emplace_back(s.substr(at, end == std::string_view::npos ? end : end - at));
-        at = s.find_first_not_of(WHITESPACE, end);
+    bool in_quotes = false;
+    bool in_arg = false; // since a quoted arg may be empty
+    for (const char c : s) {
+        if (!in_quotes && WHITESPACE.contains(c)) {
+            in_arg = false;
+            continue;
+        }
+        if (!in_arg) {
+            out.emplace_back();
+            in_arg = true;
+        }
+        if (c == '"') {
+            in_quotes = !in_quotes;
+        } else {
+            out.back() += c;
+        }
+    }
+    if (in_quotes) {
+        return std::nullopt;
     }
     return out;
 }
@@ -66,6 +81,12 @@ std::optional<std::string> invalid_args_reason(const std::vector<std::string>& a
         || parsed.flags[CLI_FLAG_ERR_NO_ARGUMENT_PROVIDED_TO_OUTPUT]) {
         return "a flag is missing its argument";
     }
+    if (parsed.flags[CLI_FLAG_ERR_INVALID_DEFINE]) {
+        return "invalid define, expected -D<name> or -D<name>=<value>";
+    }
+    if (parsed.flags[CLI_FLAG_ERR_TOO_MANY_DEFINES]) {
+        return "too many defines";
+    }
     if (!parsed.input_file_name) {
         return "no input file";
     }
@@ -75,7 +96,11 @@ std::optional<std::string> invalid_args_reason(const std::vector<std::string>& a
 /// fills args from an `args` value, nullopt on success
 std::optional<std::string> read_args(std::string_view project_file, std::string_view value,
                                      std::vector<std::string>& args) {
-    std::vector<std::string> file_args = split_whitespace(value);
+    std::optional<std::vector<std::string>> maybe_file_args = split_args(value);
+    if (!maybe_file_args) {
+        return std::format("{}: `args` has an unclosed quote", project_file);
+    }
+    std::vector<std::string>& file_args = *maybe_file_args;
     args.reserve(1 + file_args.size());
     args.emplace_back("bearc"); // argv[0], skipped by bearc's arg parser
     for (size_t i = 0; i < file_args.size(); ++i) {
@@ -148,7 +173,12 @@ std::expected<ProjectConfig, std::string> read_project_file(std::string_view pro
 
     ProjectConfig config;
     if (import_paths_value) {
-        config.import_paths = split_whitespace(*import_paths_value);
+        std::optional<std::vector<std::string>> import_paths = split_args(*import_paths_value);
+        if (!import_paths) {
+            return std::unexpected{
+                std::format("{}: `import-paths` has an unclosed quote", project_file)};
+        }
+        config.import_paths = std::move(*import_paths);
     }
     if (args_value) {
         if (std::optional<std::string> error = read_args(project_file, *args_value, config.args)) {

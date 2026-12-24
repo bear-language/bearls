@@ -22,6 +22,6 @@ database, and other files are analyzed on their own with `import-paths` added.
 
 ```
 cwd = ../..
-args = main.br -I lib --warn-cyclic-import
+args = main.br -I lib --warn-cyclic-import # quote args containing spaces (e.g. -DFOO="hi there")
 import-paths = lib
 ```

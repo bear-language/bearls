@@ -1179,6 +1179,41 @@ def invalid_project_file_is_reported(server):
 
 
 @test
+def bad_project_args_are_reported(server):
+    for args, want in [
+        ("main.br -Dfoo-bar=1", "invalid define"),
+        ('main.br -DFOO="hi there', "unclosed quote"),
+    ]:
+        root = make_project(f"args = {args}\n")
+        c = Client(server, ["utf-8"])
+        open_doc(c, root / "util.br")
+        message = c.wait_for(lambda m: m.get("method") == "window/showMessage")
+        assert want in message["params"]["message"], message
+        assert c.shutdown() == 0
+
+
+@test
+def project_defines_reach_the_code(server):
+    root = make_project('args = main.br -DFOO=bar "-DSPACED=hi there" -DQUOTED="a  b" -DEMPTY=""\n')
+    main = root / "main.br"
+    text = main.read_text() + """
+var _foo = @static_assert std..env..FOO == "bar";
+var _spaced = @static_assert std..env..SPACED == "hi there";
+var _quoted = @static_assert std..env..QUOTED == "a  b";
+var _empty = @static_assert std..env..EMPTY == "";
+"""
+    main.write_text(text)
+    c = Client(server, ["utf-8"])
+    uri = open_doc(c, main)
+    assert c.diagnostics_for(uri) == []
+    # there's no source to go to, but asking is fine
+    line, col = position_of(text, "FOO ==")
+    c.definition(uri, line, col + 1)
+    c.request("textDocument/hover", {"textDocument": {"uri": uri}, "position": {"line": line, "character": col + 1}})
+    assert c.shutdown() == 0
+
+
+@test
 def utf16_positions(server):
     c = Client(server, ["utf-16"])
     assert c.encoding == "utf-16"
